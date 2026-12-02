@@ -438,10 +438,25 @@ internal sealed partial class ProxyService : IAsyncDisposable
             if (requestBytes.Length > 0 || context.Request.ContentLength.HasValue || context.Request.ContentType is not null)
                 request.Content = new ByteArrayContent(requestBytes);
             var excluded = GetExcludedHeaders(context.Request.Headers.Connection.ToString());
-            excluded.UnionWith(["Host", "Authorization", "Content-Length"]);
+            excluded.UnionWith(["Host", "Authorization", "Content-Length", "Accept-Encoding"]);
             foreach (var header in context.Request.Headers)
                 if (!excluded.Contains(header.Key) && !request.Headers.TryAddWithoutValidation(header.Key, header.Value.ToArray()))
                     request.Content?.Headers.TryAddWithoutValidation(header.Key, header.Value.ToArray());
+            string[] acceptedEncodings = SplitHeader(context.Request.Headers.AcceptEncoding.ToString())
+                .Where(value =>
+                {
+                    string name = value.Split(';', 2)[0].Trim();
+                    if (name.Equals("gzip", StringComparison.OrdinalIgnoreCase)
+                        || name.Equals("deflate", StringComparison.OrdinalIgnoreCase)
+                        || name.Equals("br", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return !StringWithQualityHeaderValue.TryParse(value, out var parsed) || parsed.Quality != 0;
+                    }
+                    return false;
+                })
+                .ToArray();
+            request.Headers.AcceptEncoding.ParseAdd(acceptedEncodings.Length == 0
+                ? "identity" : string.Join(", ", acceptedEncodings));
             if (settings.ApiKey.Length > 0) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey);
             store.Publish(record);
             stage = "发送上游请求并等待响应头";
