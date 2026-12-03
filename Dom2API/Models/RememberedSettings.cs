@@ -41,6 +41,13 @@ public sealed record UpstreamAccount
     /// <summary>可选的模型匹配正则表达式；空值表示不限制模型。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? ModelFilter { get; set; }
+    /// <summary>是否指定该账号支持的模型标识列表。</summary>
+    public bool SpecifyModels { get; set; }
+    /// <summary>启用指定模型时表示该账号支持的模型标识列表；未启用时为 null 且不写入配置文件。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Models { get; set; }
+    /// <summary>是否自动同步上游模型列表；获取成功时优先使用上游结果返回并作为过滤条件，不修改手动指定的列表。</summary>
+    public bool AutoSyncModels { get; set; } = true;
     /// <summary>手动倍率，自动检测失败或关闭时使用。</summary>
     public decimal ManualRate { get; set; } = 1;
     /// <summary>是否优先自动检测倍率；旧配置默认开启。</summary>

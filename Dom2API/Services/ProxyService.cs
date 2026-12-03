@@ -51,6 +51,11 @@ internal sealed partial class ProxyService : IAsyncDisposable
         lock (accountsGate) return accounts.GetValueOrDefault(id)?.Billing.State ?? UpstreamBillingState.Empty;
     }
 
+    public UpstreamModelsState GetModelsState(string id)
+    {
+        lock (accountsGate) return accounts.GetValueOrDefault(id)?.Models.State ?? UpstreamModelsState.Empty;
+    }
+
     public UpstreamHealth GetHealth(string id)
     {
         lock (accountsGate) return accounts.GetValueOrDefault(id)?.Health.State ?? new(UpstreamHealthStatus.Normal, 0, 0, 0);
@@ -58,6 +63,9 @@ internal sealed partial class ProxyService : IAsyncDisposable
 
     public Task RefreshBillingAsync(UpstreamSettings settings)
         => GetAccount(settings).Billing.RefreshAsync();
+
+    public Task RefreshModelsAsync(UpstreamSettings settings)
+        => GetAccount(settings).Models.RefreshAsync();
 
     /// <summary>同步可供倍率回退查询使用的站点账号，包含尚未写入磁盘的连接。</summary>
     public void UpdateBillingSites(IEnumerable<SiteConnection> sites) => newApiBilling.UpdateSites(sites);
@@ -79,16 +87,17 @@ internal sealed partial class ProxyService : IAsyncDisposable
             foreach (var pair in accounts.ToArray())
             {
                 if (inputs.TryGetValue(pair.Key, out var input)
-                    && Uri.TryCreate(input.BaseUrl, UriKind.Absolute, out var uri)
+                    && Uri.TryCreate(input.BaseUrl.Trim(), UriKind.Absolute, out var uri)
                     && uri == pair.Value.Settings.UpstreamBaseUri && input.ApiKey.Trim() == pair.Value.Settings.ApiKey
                     && Socks5Proxy.Normalize(input.Proxy) == pair.Value.Settings.Proxy
                     && input.ManualRate == pair.Value.Settings.ManualRate
-                    && input.AutoDetectRate == pair.Value.Settings.AutoDetectRate) continue;
+                    && input.AutoDetectRate == pair.Value.Settings.AutoDetectRate
+                    && input.AutoSyncModels == pair.Value.Settings.AutoSyncModels) continue;
                 accounts.Remove(pair.Key);
                 removed.Add(pair.Value);
             }
         }
-        foreach (var account in removed) await account.Billing.DisposeAsync().ConfigureAwait(false);
+        foreach (var account in removed) await account.DisposeAsync().ConfigureAwait(false);
     }
 
     public async Task UpdateAccountsAsync(ProxySettings settings)
@@ -107,13 +116,21 @@ internal sealed partial class ProxyService : IAsyncDisposable
             retiredAccounts.Clear();
             routingAccounts = configured;
         }
-        foreach (var old in removed) await old.Billing.DisposeAsync().ConfigureAwait(false);
+        foreach (var old in removed) await old.DisposeAsync().ConfigureAwait(false);
         if (IsRunning)
         {
             foreach (var account in configured)
             {
-                if (account.Settings.IsEnabled) account.Billing.Start();
-                else await account.Billing.StopAutomaticAsync().ConfigureAwait(false);
+                if (account.Settings.IsEnabled)
+                {
+                    account.Billing.Start();
+                    account.Models.Start();
+                }
+                else
+                {
+                    await account.Billing.StopAutomaticAsync().ConfigureAwait(false);
+                    await account.Models.StopAutomaticAsync().ConfigureAwait(false);
+                }
             }
         }
     }
@@ -125,7 +142,8 @@ internal sealed partial class ProxyService : IAsyncDisposable
             if (accounts.TryGetValue(settings.Id, out var existing)
                 && existing.Settings.UpstreamBaseUri == settings.UpstreamBaseUri
                 && existing.Settings.ApiKey == settings.ApiKey && existing.Settings.Proxy == settings.Proxy
-                && existing.Settings.ManualRate == settings.ManualRate && existing.Settings.AutoDetectRate == settings.AutoDetectRate)
+                && existing.Settings.ManualRate == settings.ManualRate && existing.Settings.AutoDetectRate == settings.AutoDetectRate
+                && existing.Settings.AutoSyncModels == settings.AutoSyncModels)
             {
                 existing.Settings = settings;
                 if (proxy is not null) existing.ConfigureHealth(proxy.TimeoutThreshold, proxy.Cooldown);
@@ -187,7 +205,11 @@ internal sealed partial class ProxyService : IAsyncDisposable
             clients = newClients;
             shutdown = newShutdown;
             application = app;
-            foreach (var account in configured.Where(account => account.Settings.IsEnabled)) account.Billing.Start();
+            foreach (var account in configured.Where(account => account.Settings.IsEnabled))
+            {
+                account.Billing.Start();
+                account.Models.Start();
+            }
         }
         catch
         {
@@ -206,7 +228,7 @@ internal sealed partial class ProxyService : IAsyncDisposable
             await shutdown!.CancelAsync().ConfigureAwait(false);
             AccountRuntime[] snapshot;
             lock (accountsGate) snapshot = accounts.Values.Concat(retiredAccounts).ToArray();
-            await Task.WhenAll(snapshot.Select(account => account.Billing.StopAutomaticAsync())).ConfigureAwait(false);
+            await Task.WhenAll(snapshot.Select(account => account.StopAutomaticAsync())).ConfigureAwait(false);
             await app.StopAsync().ConfigureAwait(false);
         }
         finally
@@ -227,7 +249,7 @@ internal sealed partial class ProxyService : IAsyncDisposable
         await healthLoop.ConfigureAwait(false);
         AccountRuntime[] snapshot;
         lock (accountsGate) snapshot = accounts.Values.Concat(retiredAccounts).ToArray();
-        foreach (var account in snapshot) await account.Billing.DisposeAsync().ConfigureAwait(false);
+        foreach (var account in snapshot) await account.DisposeAsync().ConfigureAwait(false);
         billingClients.Dispose();
         lifetime.Dispose();
     }
@@ -240,12 +262,23 @@ internal sealed partial class ProxyService : IAsyncDisposable
         public TimeSpan Cooldown { get; private set; } = cooldown;
         public UpstreamRuntime Health { get; private set; } = health ?? new(settings, timeout, cooldown);
         public UpstreamBillingMonitor Billing { get; } = new(billingClient, settings, fallback: newApiBilling.QueryAsync);
+        public UpstreamModelMonitor Models { get; } = new(billingClient, settings, requestTimeout: timeout);
         public void ConfigureHealth(TimeSpan newTimeout, TimeSpan newCooldown)
         {
             if (Timeout == newTimeout && Cooldown == newCooldown) return;
             Timeout = newTimeout;
             Cooldown = newCooldown;
             Health = new(Settings, newTimeout, newCooldown);
+        }
+        public async Task StopAutomaticAsync()
+        {
+            await Billing.StopAutomaticAsync().ConfigureAwait(false);
+            await Models.StopAutomaticAsync().ConfigureAwait(false);
+        }
+        public async ValueTask DisposeAsync()
+        {
+            await Billing.DisposeAsync().ConfigureAwait(false);
+            await Models.DisposeAsync().ConfigureAwait(false);
         }
     }
 
@@ -263,7 +296,7 @@ internal sealed partial class ProxyService : IAsyncDisposable
 
     private static IEnumerable<AccountRuntime> EligibleAccounts(IEnumerable<AccountRuntime> candidates, HashSet<string> tried, string? model)
         => candidates.Where(account => account.Settings.IsEnabled && !tried.Contains(account.Settings.Id)
-            && account.Settings.MatchesModel(model));
+            && account.Settings.MatchesModel(model, account.Models.State.ModelIdSet));
 
     private static AccountRuntime? ChooseAccount(IEnumerable<AccountRuntime> candidates, HashSet<string> tried, string? model)
         => EligibleAccounts(candidates, tried, model)

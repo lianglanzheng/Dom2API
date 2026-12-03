@@ -125,7 +125,7 @@ internal sealed class MainViewModel : INotifyPropertyChanged
     public void UpdateUpstreamStatuses(ProxyService service)
     {
         foreach (var row in Upstreams)
-            row.Update(service.GetHealth(row.Account.Id), service.GetBillingState(row.Account.Id));
+            row.Update(service.GetHealth(row.Account.Id), service.GetBillingState(row.Account.Id), service.GetModelsState(row.Account.Id));
     }
 
     /// <summary>从当前输入创建独立配置快照。</summary>

@@ -42,6 +42,7 @@ public sealed class ProxySettings
 public sealed record UpstreamSettings
 {
     private readonly Regex? modelFilter;
+    private readonly HashSet<string>? specifiedModelSet;
 
     /// <summary>稳定账号标识。</summary>
     public string Id { get; }
@@ -61,6 +62,12 @@ public sealed record UpstreamSettings
     public decimal ManualRate { get; }
     /// <summary>是否优先自动检测倍率。</summary>
     public bool AutoDetectRate { get; }
+    /// <summary>是否指定该账号支持的模型标识列表。</summary>
+    public bool SpecifyModels { get; }
+    /// <summary>指定模型时该账号支持的模型标识列表；未指定时为 null。</summary>
+    public IReadOnlyList<string>? Models { get; }
+    /// <summary>是否自动同步上游模型列表。</summary>
+    public bool AutoSyncModels { get; }
 
     /// <summary>验证账号，检查回环地址和凭据换行。</summary>
     public UpstreamSettings(UpstreamAccount account, int order, int port)
@@ -84,6 +91,16 @@ public sealed record UpstreamSettings
         if (account.ManualRate < 0) throw new ArgumentException("手动倍率必须是大于或等于零的数值。");
         ManualRate = account.ManualRate;
         AutoDetectRate = account.AutoDetectRate;
+        SpecifyModels = account.SpecifyModels;
+        AutoSyncModels = account.AutoSyncModels;
+        if (SpecifyModels)
+        {
+            string[] normalized = NormalizeModels(account.Models, DisplayName);
+            Models = normalized;
+            specifiedModelSet = new HashSet<string>(normalized, StringComparer.Ordinal);
+        }
+        else if (account.Models is not null)
+            throw new ArgumentException($"账号“{DisplayName}”未启用指定模型时，模型列表必须为 null。");
         if (!string.IsNullOrWhiteSpace(account.ModelFilter))
         {
             try
@@ -97,11 +114,37 @@ public sealed record UpstreamSettings
         }
     }
 
-    /// <summary>无过滤规则或请求未指定模型时放行；正则匹配超时视为不匹配。</summary>
-    public bool MatchesModel(string? model)
+    /// <summary>规范化指定的模型标识列表，去重并保持顺序。</summary>
+    internal static string[] NormalizeModels(IEnumerable<string>? models, string displayName)
+    {
+        if (models is null) throw new ArgumentException($"账号“{displayName}”启用指定模型时，必须提供模型列表。");
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in models)
+        {
+            if (string.IsNullOrWhiteSpace(item))
+                throw new ArgumentException($"账号“{displayName}”的模型列表中不能包含空白模型标识。");
+            string trimmed = item.Trim();
+            if (seen.Add(trimmed)) list.Add(trimmed);
+        }
+        return list.ToArray();
+    }
+
+    /// <summary>仅检查模型过滤正则表达式；无正则或未指定模型时放行，匹配超时视为不匹配。</summary>
+    public bool MatchesModelFilter(string? model)
     {
         if (modelFilter is null || model is null) return true;
         try { return modelFilter.IsMatch(model); }
         catch (RegexMatchTimeoutException) { return false; }
+    }
+
+    /// <summary>综合正则过滤与生效的模型列表；开启自动同步且已获取上游列表时以上游结果为过滤条件。</summary>
+    public bool MatchesModel(string? model, IReadOnlySet<string>? syncedModels = null)
+    {
+        if (model is null) return true;
+        if (!MatchesModelFilter(model)) return false;
+        if (AutoSyncModels && syncedModels is not null) return syncedModels.Contains(model);
+        if (specifiedModelSet is not null) return specifiedModelSet.Contains(model);
+        return true;
     }
 }

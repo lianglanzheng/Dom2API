@@ -14,12 +14,15 @@ public partial class AccountEditorWindow : Window
     public AccountEditorWindow(UpstreamAccount account, int port)
     {
         InitializeComponent();
-        Account = account with { };
+        Account = account with { Models = account.Models is null ? null : [.. account.Models] };
         this.port = port;
         NameBox.Text = account.Name;
         BaseUrlBox.Text = account.BaseUrl;
         KeyBox.Password = account.ApiKey;
         ModelFilterBox.Text = account.ModelFilter ?? "";
+        SpecifyModelsBox.IsChecked = account.SpecifyModels;
+        AutoSyncModelsBox.IsChecked = account.AutoSyncModels;
+        ModelsBox.Text = account.Models is { Count: > 0 } ? string.Join(Environment.NewLine, account.Models) : "";
         ManualRateBox.Text = account.ManualRate.ToString("G29", System.Globalization.CultureInfo.CurrentCulture);
         AutoDetectRateBox.IsChecked = account.AutoDetectRate;
         UseProxyBox.IsChecked = !string.IsNullOrWhiteSpace(account.Proxy);
@@ -29,10 +32,14 @@ public partial class AccountEditorWindow : Window
 
     private void Save_Click(object sender, RoutedEventArgs e)
     {
+        bool specifyModels = SpecifyModelsBox.IsChecked == true;
         var edited = Account with
         {
             Name = NameBox.Text.Trim(), BaseUrl = BaseUrlBox.Text.Trim(), ApiKey = KeyBox.Password.Trim(),
-            ModelFilter = string.IsNullOrWhiteSpace(ModelFilterBox.Text) ? null : ModelFilterBox.Text
+            ModelFilter = string.IsNullOrWhiteSpace(ModelFilterBox.Text) ? null : ModelFilterBox.Text,
+            SpecifyModels = specifyModels,
+            Models = specifyModels ? ParseModels(ModelsBox.Text) : null,
+            AutoSyncModels = AutoSyncModelsBox.IsChecked == true
         };
         try
         {
@@ -50,4 +57,10 @@ public partial class AccountEditorWindow : Window
         }
         catch (ArgumentException exception) { ErrorText.Text = exception.Message; }
     }
+
+    private static List<string> ParseModels(string text)
+        => text.Split(['\r', '\n', ',', '，'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(item => !string.IsNullOrWhiteSpace(item))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
 }

@@ -20,26 +20,82 @@ internal sealed partial class ProxyService
     {
         string rawTarget = context.Features.Get<IHttpRequestFeature>()?.RawTarget
             ?? context.Request.Path + context.Request.QueryString;
-        // 固定本次查询的启用状态和正则；同基址使用第一个启用账号的连接设置。
-        var groups = routingAccounts.Select(account => (Account: account, Settings: account.Settings))
-            .Where(item => item.Settings.IsEnabled).OrderBy(item => item.Settings.Order)
-            .GroupBy(item => new Uri(item.Settings.UpstreamBaseUri.AbsoluteUri.TrimEnd('/')))
+        // 固定本次查询的启用状态与模型配置；同基址、密钥和代理的自动同步账号共享一次上游查询。
+        var enabled = routingAccounts.Select(account => (Account: account, Settings: account.Settings))
+            .Where(item => item.Settings.IsEnabled).OrderBy(item => item.Settings.Order).ToArray();
+        var syncGroups = enabled.Where(item => item.Settings.AutoSyncModels)
+            .GroupBy(item => (BaseUrl: item.Settings.UpstreamBaseUri.AbsoluteUri.TrimEnd('/'),
+                item.Settings.ApiKey, item.Settings.Proxy))
             .Select(group => group.ToArray()).ToArray();
-        var results = await Task.WhenAll(groups.Select(async group =>
+        var groupResults = await Task.WhenAll(syncGroups.Select(async group =>
         {
             var first = group[0];
-            var models = await QueryModelsAsync(context.Request, rawTarget, first.Account, first.Settings,
+            var query = await QueryModelsAsync(context.Request, rawTarget, first.Account, first.Settings,
                 timeout, httpClients.Get(first.Settings.Proxy), token).ConfigureAwait(false);
-            return models.Where(model => group.Any(item => item.Settings.MatchesModel(model.GetProperty("id").GetString())));
+            if (query.Success)
+            {
+                string[] modelIds = query.Models.Select(model => model.GetProperty("id").GetString()!).ToArray();
+                foreach (var item in group) item.Account.Models.ApplySyncedModels(modelIds);
+            }
+            else
+            {
+                foreach (var item in group) item.Account.Models.ReportSyncFailure(query.Error ?? "查询模型列表失败");
+            }
+            return (Group: group, Query: query);
         })).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        var data = results.SelectMany(models => models)
-            .Where(model => seen.Add(model.GetProperty("id").GetString()!)).ToArray();
+        var syncedByAccount = new Dictionary<string, (bool Success, JsonElement[] Models)>();
+        foreach (var result in groupResults)
+            foreach (var item in result.Group)
+                syncedByAccount[item.Settings.Id] = (result.Query.Success, result.Query.Models);
+
+        var data = new List<JsonElement>();
+        var isUpstream = new List<bool>();
+        var indexById = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var item in enabled)
+        {
+            if (syncedByAccount.TryGetValue(item.Settings.Id, out var synced) && synced.Success)
+            {
+                foreach (var model in synced.Models)
+                {
+                    string id = model.GetProperty("id").GetString()!;
+                    if (!item.Settings.MatchesModelFilter(id)) continue;
+                    AddModelEntry(id, model, fromUpstream: true);
+                }
+                continue;
+            }
+            if (item.Settings.Models is { } specified)
+            {
+                foreach (var id in specified)
+                {
+                    if (!item.Settings.MatchesModelFilter(id)) continue;
+                    AddModelEntry(id, CreateManualModelElement(id), fromUpstream: false);
+                }
+            }
+        }
         await context.Response.WriteAsJsonAsync(new { @object = "list", data }, token).ConfigureAwait(false);
+
+        void AddModelEntry(string id, JsonElement element, bool fromUpstream)
+        {
+            if (!indexById.TryGetValue(id, out int existingIndex))
+            {
+                indexById[id] = data.Count;
+                data.Add(element);
+                isUpstream.Add(fromUpstream);
+                return;
+            }
+            if (fromUpstream && !isUpstream[existingIndex])
+            {
+                data[existingIndex] = element;
+                isUpstream[existingIndex] = true;
+            }
+        }
     }
 
-    private async Task<JsonElement[]> QueryModelsAsync(HttpRequest downstream, string rawTarget,
+    private static JsonElement CreateManualModelElement(string id)
+        => JsonSerializer.SerializeToElement(new { id, @object = "model" });
+
+    private async Task<(bool Success, JsonElement[] Models, string? Error)> QueryModelsAsync(HttpRequest downstream, string rawTarget,
         AccountRuntime account, UpstreamSettings settings, TimeSpan timeout, HttpClient client, CancellationToken token)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -110,7 +166,7 @@ internal sealed partial class ProxyService
             record.RecordResponse(clock.Elapsed.TotalMilliseconds);
             health.FirstResponse(record.Id, record.FirstResponseMilliseconds!.Value);
             health.Response(record.Id, record.ResponseMilliseconds!.Value, isEventStream: false);
-            return models;
+            return (true, models, null);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -119,13 +175,13 @@ internal sealed partial class ProxyService
         }
         catch (OperationCanceledException)
         {
-            record.Error = $"查询模型列表超时（{timeout.TotalSeconds:g} 秒），此上游按空列表处理。";
-            return [];
+            record.Error = $"查询模型列表超时（{timeout.TotalSeconds:g} 秒）。";
+            return (false, [], record.Error);
         }
         catch (Exception exception) when (exception is HttpRequestException or IOException or JsonException or NotSupportedException)
         {
-            record.Error = "查询模型列表失败，此上游按空列表处理：" + exception.Message;
-            return [];
+            record.Error = "查询模型列表失败：" + exception.Message;
+            return (false, [], record.Error);
         }
         finally
         {

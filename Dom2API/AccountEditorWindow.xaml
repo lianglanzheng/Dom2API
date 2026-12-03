@@ -21,6 +21,12 @@
                         </ControlTemplate>
                     </Setter.Value>
                 </Setter>
+                <Style.Triggers>
+                    <Trigger Property="IsEnabled" Value="False">
+                        <Setter Property="Background" Value="#F4F6FA" />
+                        <Setter Property="Foreground" Value="#8A94A6" />
+                    </Trigger>
+                </Style.Triggers>
             </Style>
             <Style TargetType="PasswordBox">
                 <Setter Property="Padding" Value="8,6" />
@@ -81,6 +87,17 @@
             <TextBlock Text="模型过滤（正则表达式，可选）" Margin="0,0,0,8" />
             <TextBox x:Name="ModelFilterBox" AutomationProperties.Name="模型过滤正则表达式" />
             <TextBlock Text="留空不限模型；填写后仅调度匹配的模型。默认区分大小写。&#10;例如 ^(gpt-|claude-)；精确匹配可用 ^gpt-4o$。&#10;未指定模型的请求（如模型列表查询）不受限制。"
+                       Foreground="#7A849A" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,14" />
+            <DockPanel Margin="0,0,0,8">
+                <CheckBox x:Name="AutoSyncModelsBox" Content="自动同步上游模型列表" DockPanel.Dock="Right" VerticalAlignment="Center"
+                          Margin="16,0,0,0" AutomationProperties.Name="自动同步上游模型列表" />
+                <CheckBox x:Name="SpecifyModelsBox" Content="指定模型（模型标识）" VerticalAlignment="Center"
+                          AutomationProperties.Name="指定模型" />
+            </DockPanel>
+            <TextBox x:Name="ModelsBox" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                     VerticalContentAlignment="Top" MinHeight="68" MaxHeight="136"
+                     IsEnabled="{Binding IsChecked, ElementName=SpecifyModelsBox}" AutomationProperties.Name="支持的模型列表" />
+            <TextBlock Text="勾选“指定模型”后填写支持的模型标识（每行一个或逗号分隔）；取消勾选时该列表不保存。&#10;开启自动同步时，获取上游模型列表成功后优先使用上游结果返回并作为过滤条件，不会修改此列表。"
                        Foreground="#7A849A" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,14" />
             <DockPanel Margin="0,0,0,8">
                 <TextBlock Text="手动倍率" VerticalAlignment="Center" Margin="0,0,12,0" />

@@ -51,6 +51,20 @@ internal sealed class SettingsStore
         {
             throw new JsonException("上游账号 id 必须非空且不能重复。");
         }
+        foreach (var account in settings.Upstreams)
+        {
+            if (!account.SpecifyModels)
+            {
+                if (account.Models is not null)
+                    throw new JsonException("未启用指定模型时，models 必须为 null 或省略。");
+                continue;
+            }
+            if (account.Models is null || account.Models.Any(string.IsNullOrWhiteSpace))
+                throw new JsonException("启用指定模型时，models 必须是非 null 的非空模型标识列表。");
+            account.Models = account.Models
+                .Select(model => model.Trim())
+                .Distinct(StringComparer.Ordinal).ToList();
+        }
 
         if (settings.AccountPresets is null || settings.AccountPresets.Any(preset => preset is null
             || string.IsNullOrWhiteSpace(preset.Id) || string.IsNullOrWhiteSpace(preset.Name)
@@ -84,6 +98,10 @@ internal sealed class SettingsStore
     /// </summary>
     public void Save(RememberedSettings settings)
     {
+        foreach (var account in settings.Upstreams)
+        {
+            if (!account.SpecifyModels) account.Models = null;
+        }
         string temporaryPath = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {

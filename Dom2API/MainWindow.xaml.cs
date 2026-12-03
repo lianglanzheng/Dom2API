@@ -381,9 +381,12 @@ public partial class MainWindow : Window
         try
         {
             var upstream = new UpstreamSettings(row.Account, row.Order, int.TryParse(viewModel.Port, out int port) ? port : 0);
-            Task refresh = service.RefreshBillingAsync(upstream);
+            var tasks = new List<Task>();
+            if (upstream.AutoDetectRate) tasks.Add(service.RefreshBillingAsync(upstream));
+            if (upstream.AutoSyncModels) tasks.Add(service.RefreshModelsAsync(upstream));
+            if (tasks.Count == 0) return;
             viewModel.UpdateUpstreamStatuses(service);
-            await refresh;
+            await Task.WhenAll(tasks);
             viewModel.UpdateUpstreamStatuses(service);
         }
         catch (ArgumentException exception) { viewModel.ServiceError = exception.Message; }

@@ -608,9 +608,9 @@
                                                               IsEnabled="{Binding DataContext.CanManageAccounts, RelativeSource={RelativeSource AncestorType=Window}}"
                                                               Style="{StaticResource AccountSwitch}" ToolTip="启用此账号" AutomationProperties.Name="启用账号" />
                                                     <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,20,0">
-                                                        <TextBlock Text="{Binding DisplayName}" FontSize="14" FontWeight="Bold" TextTrimming="CharacterEllipsis" ToolTip="{Binding DisplayName}" />
-                                                        <TextBlock Text="{Binding BaseUrl}" Foreground="#8A94A6" FontSize="11" Margin="0,5,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding BaseUrl}" />
-                                                        <TextBlock Text="{Binding ModelFilterText}" Foreground="#8A94A6" FontSize="11" Margin="0,5,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding ModelFilterText}" />
+                                                        <TextBlock Text="{Binding DisplayName}" FontSize="12" FontWeight="Bold" TextTrimming="CharacterEllipsis" ToolTip="{Binding DisplayName}" />
+                                                        <TextBlock Text="{Binding BaseUrl}" Foreground="#8A94A6" FontSize="9" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding BaseUrl}" />
+                                                        <TextBlock Text="{Binding ModelFilterText}" Foreground="#8A94A6" FontSize="9" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding ModelFilterToolTip}" />
                                                     </StackPanel>
                                                     <Grid Grid.Column="3" Grid.ColumnSpan="2" VerticalAlignment="Center">
                                                         <Grid.ColumnDefinitions>
@@ -728,7 +728,7 @@
                                                             <TextBlock Text="{Binding RateText}" FontSize="16" TextTrimming="CharacterEllipsis" ToolTip="{Binding BillingDetails}" />
                                                             <TextBlock Text="上游声明倍率" FontSize="10" Foreground="#8A94A6" Margin="0,4,0,0" />
                                                         </StackPanel>
-                                                        <Button Grid.Column="1" Click="RefreshUpstream_Click" IsEnabled="{Binding CanRefresh}" MinWidth="0" Width="30" Height="30" Padding="6" Margin="8,0,0,0" VerticalAlignment="Center" ToolTip="刷新上游倍率声明" AutomationProperties.Name="刷新上游倍率声明">
+                                                        <Button Grid.Column="1" Click="RefreshUpstream_Click" IsEnabled="{Binding CanRefresh}" MinWidth="0" Width="30" Height="30" Padding="6" Margin="8,0,0,0" VerticalAlignment="Center" ToolTip="{Binding RefreshToolTip}" AutomationProperties.Name="刷新上游倍率与模型列表">
                                                             <Path Width="14" Height="14" Stretch="Uniform" Stroke="#527DAA" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Data="M 12,5 A 5,5 0 1 0 12,10 M 12,1 L 12,5 L 8,5" />
                                                         </Button>
                                                     </Grid>
