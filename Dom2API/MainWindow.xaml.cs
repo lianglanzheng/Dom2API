@@ -174,6 +174,8 @@ public partial class MainWindow : Window
         try
         {
             var settings = settingsStore.Load();
+            service.RecordRequests = settings.RecordRequests;
+            RecordRequestsBox.IsChecked = settings.RecordRequests;
             viewModel.Port = settings.Port;
             viewModel.TimeoutSeconds = settings.TimeoutSeconds;
             viewModel.CooldownMinutes = settings.CooldownMinutes;
@@ -243,9 +245,13 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>
-    /// 清空内存记录，并让消息页和网络页恢复为空白初始状态。
-    /// </summary>
+    private void RecordRequests_Click(object sender, RoutedEventArgs e)
+    {
+        service.RecordRequests = RecordRequestsBox.IsChecked == true;
+        SaveRememberedSettings();
+    }
+
+    /// <summary>清空内存记录，并让消息页和网络页恢复为空白初始状态。</summary>
     private void ClearRecords_Click(object sender, RoutedEventArgs e)
     {
         viewModel.ClearRecords();
@@ -426,7 +432,8 @@ public partial class MainWindow : Window
         SelectedAccountPresetId = viewModel.SelectedAccountPreset?.Id,
         Sites = rememberedSites.Select(site => site with { }).ToList(),
         IsRunning = viewModel.IsRunning,
-        StartOnLogin = rememberedStartOnLogin
+        StartOnLogin = rememberedStartOnLogin,
+        RecordRequests = service.RecordRequests
     };
 
     /// <summary>

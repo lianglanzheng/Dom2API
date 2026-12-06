@@ -8,7 +8,7 @@ namespace Dom2API.Services;
 /// <summary>从捕获副本读取模型，不消费或改写实际转发的请求正文。</summary>
 internal static class RequestModelReader
 {
-    public static async Task<string?> ReadAsync(byte[] bytes, string text, string? contentType,
+    public static async Task<string?> ReadAsync(byte[] bytes, string? text, string? contentType,
         IEnumerable<string> encodings, CancellationToken cancellationToken)
     {
         try
@@ -31,7 +31,7 @@ internal static class RequestModelReader
                 }
                 return null;
             }
-            using var document = JsonDocument.Parse(text);
+            using var document = JsonDocument.Parse(text ?? CaptureFormatting.BodyToText(bytes, contentType, encodings));
             return document.RootElement.ValueKind == JsonValueKind.Object
                 && document.RootElement.TryGetProperty("model", out var model) && model.ValueKind == JsonValueKind.String
                 ? model.GetString() : null;

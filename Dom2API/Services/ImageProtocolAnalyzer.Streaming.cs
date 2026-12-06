@@ -84,8 +84,7 @@ internal static partial class ImageProtocolAnalyzer
         ReadToolUsage(record, key, item);
         var images = ReadResultImages(item, "生成图片", "");
         string status = ReadString(item, "status");
-        if (status == "failed" && record.Error.Length == 0)
-            record.Error = "生图工具执行失败：" + (item.TryGetProperty("error", out var error) ? error.GetRawText() : "上游未提供错误详情。");
+        if (record.Error.Length == 0 && ReadToolFailure(item) is { } failure) record.Error = failure;
         bool final = images.Count > 0 && status is not ("in_progress" or "generating" or "failed");
         string state = final ? "生成完成" : status == "failed" ? "生成失败" : "生成中";
         SetImageMessage(record, key, final ? "生成图片" : state, item.GetRawText(), images, final);
@@ -105,6 +104,11 @@ internal static partial class ImageProtocolAnalyzer
             record.AnalysisNote += "\n未收到全部最终图片，已保留可用的局部预览和网络事件。";
         }
     }
+
+    internal static string? ReadToolFailure(JsonElement item)
+        => ReadString(item, "type") == "image_generation_call" && ReadString(item, "status") == "failed"
+            ? "生图工具执行失败：" + (item.TryGetProperty("error", out var error) ? error.GetRawText() : "上游未提供错误详情。")
+            : null;
 
     private static void SetImageMessage(CaptureRecord record, string key, string name, string content,
         IReadOnlyList<ImageAttachment> images, bool final)

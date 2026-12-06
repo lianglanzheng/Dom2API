@@ -22,6 +22,8 @@ public sealed class RememberedSettings
     public bool IsRunning { get; set; }
     /// <summary>用户是否选择登录 Windows 时运行，默认关闭。</summary>
     public bool StartOnLogin { get; set; }
+    /// <summary>是否保留新请求的调试历史，默认关闭。</summary>
+    public bool RecordRequests { get; set; }
 }
 
 /// <summary>持久化的单项上游账号。</summary>

@@ -18,6 +18,51 @@ internal sealed class ProtocolAnalyzer
 {
     private static readonly ModelReaderWriterOptions WireOptions = new("W");
 
+    internal static bool CanReportBodyFailure(string path) => IsResponses(path) || ImageProtocolAnalyzer.IsImagePath(path);
+
+    /// <summary>仅提取调度所需的协议错误，不构造消息或累计 SSE 事件。</summary>
+    internal static string? ReadFailure(string path, string data, string? eventType = null)
+    {
+        if (!data.AsSpan().TrimStart().StartsWith("{")) return null;
+        bool images = ImageProtocolAnalyzer.IsImagePath(path);
+        bool responses = IsResponses(path);
+        if (!images && !responses && !(eventType is not null && IsChatCompletions(path))) return null;
+        try
+        {
+            using var document = JsonDocument.Parse(data);
+            var root = document.RootElement;
+            string type = ReadString(root, "type");
+            if (images)
+            {
+                if (ImageProtocolAnalyzer.ReadErrorMessage(root) is { } message) return message;
+                return eventType is not null && (type.Length == 0 ? eventType : type) == "error"
+                    ? "生图失败：" + (ReadString(root, "message") is { Length: > 0 } detail ? detail : data) : null;
+            }
+            if (!responses)
+                return root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object
+                    ? "上游流错误：" + error.GetRawText() : null;
+            if (eventType is not null)
+            {
+                if (type == "error") return "上游流错误：" + data;
+                if (type.Length == 0) type = eventType;
+                if (type is "response.output_item.added" or "response.output_item.done" && root.TryGetProperty("item", out var item))
+                    return ImageProtocolAnalyzer.ReadToolFailure(item);
+                if (type is not ("response.completed" or "response.failed" or "response.incomplete")
+                    || !root.TryGetProperty("response", out root) || root.ValueKind != JsonValueKind.Object) return null;
+            }
+            if (ReadResponseFailure(root) is { } responseFailure) return responseFailure;
+            if (root.TryGetProperty("output", out var output) && output.ValueKind == JsonValueKind.Array)
+                foreach (var result in output.EnumerateArray())
+                    if (ImageProtocolAnalyzer.ReadToolFailure(result) is { } failure) return failure;
+        }
+        catch (JsonException) { }
+        return null;
+    }
+
+    private static string? ReadResponseFailure(JsonElement response) => ReadString(response, "status") == "failed"
+        ? "上游响应失败：" + (response.TryGetProperty("error", out var error) ? error.GetRawText() : "未提供错误详情")
+        : null;
+
     /// <summary>
     /// 解析输入消息、模型和工具声明；失败时保留原始网络内容。
     /// </summary>
@@ -402,11 +447,7 @@ internal sealed class ProtocolAnalyzer
         if (finalResponse is not null)
         {
             using var document = JsonDocument.Parse(finalResponse);
-            if (ReadString(document.RootElement, "status") == "failed")
-            {
-                record.Error = "上游响应失败：" + (document.RootElement.TryGetProperty("error", out var error)
-                    ? error.GetRawText() : "未提供错误详情");
-            }
+            if (ReadResponseFailure(document.RootElement) is { } failure) record.Error = failure;
 
             return ReadModel<ResponseResult>(finalResponse).AsChatResponse();
         }

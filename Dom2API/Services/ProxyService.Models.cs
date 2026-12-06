@@ -16,7 +16,7 @@ internal sealed partial class ProxyService
             && request.Path.Value?.TrimEnd('/') is "/v1/models" or "/models";
 
     private async Task ForwardModelsAsync(HttpContext context, TimeSpan timeout,
-        OutboundClients httpClients, CancellationToken token)
+        OutboundClients httpClients, CaptureStore? history, CancellationToken token)
     {
         string rawTarget = context.Features.Get<IHttpRequestFeature>()?.RawTarget
             ?? context.Request.Path + context.Request.QueryString;
@@ -31,7 +31,7 @@ internal sealed partial class ProxyService
         {
             var first = group[0];
             var query = await QueryModelsAsync(context.Request, rawTarget, first.Account, first.Settings,
-                timeout, httpClients.Get(first.Settings.Proxy), token).ConfigureAwait(false);
+                timeout, httpClients.Get(first.Settings.Proxy), history, token).ConfigureAwait(false);
             if (query.Success)
             {
                 string[] modelIds = query.Models.Select(model => model.GetProperty("id").GetString()!).ToArray();
@@ -96,7 +96,7 @@ internal sealed partial class ProxyService
         => JsonSerializer.SerializeToElement(new { id, @object = "model" });
 
     private async Task<(bool Success, JsonElement[] Models, string? Error)> QueryModelsAsync(HttpRequest downstream, string rawTarget,
-        AccountRuntime account, UpstreamSettings settings, TimeSpan timeout, HttpClient client, CancellationToken token)
+        AccountRuntime account, UpstreamSettings settings, TimeSpan timeout, HttpClient client, CaptureStore? history, CancellationToken token)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(timeout);
@@ -109,8 +109,8 @@ internal sealed partial class ProxyService
         };
         record.SessionId = record.Id;
         health.Begin(record.Id);
-        store.Publish(record);
-        using var capture = new MemoryStream();
+        history?.Publish(record);
+        using var capture = history is null ? null : new MemoryStream();
         string? contentType = null;
         string[] encodings = [];
         try
@@ -127,16 +127,22 @@ internal sealed partial class ProxyService
             // 模型列表由本地解码再聚合，只声明 DecodeStream 支持的压缩格式。
             request.Headers.AcceptEncoding.ParseAdd("gzip, deflate, br");
             if (settings.ApiKey.Length > 0) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey);
-            AddNetworkMessage(record, "下游 → 上游", "Request Headers", CaptureFormatting.HeadersToText(request.Headers));
-            store.Publish(record);
+            if (history is not null)
+            {
+                AddNetworkMessage(record, "下游 → 上游", "Request Headers", CaptureFormatting.HeadersToText(request.Headers));
+                history.Publish(record);
+            }
 
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
             record.StatusCode = (int)response.StatusCode;
             contentType = response.Content.Headers.ContentType?.ToString();
             encodings = response.Content.Headers.ContentEncoding.ToArray();
-            AddNetworkMessage(record, "上游 → 下游", "Response Headers", $"HTTP {(int)response.StatusCode} {response.ReasonPhrase}\n"
-                + CaptureFormatting.HeadersToText(response.Headers.Concat(response.Content.Headers)));
-            store.Publish(record);
+            if (history is not null)
+            {
+                AddNetworkMessage(record, "上游 → 下游", "Response Headers", $"HTTP {(int)response.StatusCode} {response.ReasonPhrase}\n"
+                    + CaptureFormatting.HeadersToText(response.Headers.Concat(response.Content.Headers)));
+                history.Publish(record);
+            }
             response.EnsureSuccessStatusCode();
 
             await using var source = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
@@ -146,13 +152,16 @@ internal sealed partial class ProxyService
             {
                 record.FirstByteMilliseconds = clock.Elapsed.TotalMilliseconds;
                 health.FirstByte(record.Id, record.FirstByteMilliseconds.Value);
-                capture.WriteByte(first[0]);
-                store.Publish(record);
+                history?.Publish(record);
             }
             // 超时覆盖响应正文，已收到响应头或部分 JSON 也不能无限等待。
-            await source.CopyToAsync(capture, deadline.Token).ConfigureAwait(false);
-            capture.Position = 0;
-            using var decoded = CaptureFormatting.DecodeStream(capture, encodings);
+            using var prefixed = new PrefixReadStream(source, first.AsMemory(0, count));
+            if (capture is not null)
+            {
+                await prefixed.CopyToAsync(capture, deadline.Token).ConfigureAwait(false);
+                capture.Position = 0;
+            }
+            using var decoded = CaptureFormatting.DecodeStream((Stream?)capture ?? prefixed, encodings);
             using var document = await JsonDocument.ParseAsync(decoded, cancellationToken: deadline.Token).ConfigureAwait(false);
             if (document.RootElement.ValueKind != JsonValueKind.Object
                 || !document.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
@@ -187,12 +196,15 @@ internal sealed partial class ProxyService
         {
             record.DurationMilliseconds = clock.Elapsed.TotalMilliseconds;
             health.End(record.Id, record.IsFailure, record.Error);
-            string body = CaptureFormatting.BodyToText(capture.ToArray(), contentType, encodings);
-            if (body.Length > 0) AddNetworkMessage(record, "上游 → 下游", "Response Body", body);
-            if (record.Error.Length > 0) AddNetworkMessage(record, "本地", "Model List Error", record.Error);
-            if (record.IsClosed) AddNetworkMessage(record, "本地", "Connection Closed", record.CloseReason);
-            record.IsCompleted = true;
-            store.Publish(record);
+            if (history is not null)
+            {
+                string body = CaptureFormatting.BodyToText(capture!.ToArray(), contentType, encodings);
+                if (body.Length > 0) AddNetworkMessage(record, "上游 → 下游", "Response Body", body);
+                if (record.Error.Length > 0) AddNetworkMessage(record, "本地", "Model List Error", record.Error);
+                if (record.IsClosed) AddNetworkMessage(record, "本地", "Connection Closed", record.CloseReason);
+                record.IsCompleted = true;
+                history.Publish(record);
+            }
         }
     }
 }

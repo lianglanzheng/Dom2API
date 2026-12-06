@@ -19,14 +19,17 @@
                 <DataTrigger Binding="{Binding Text, RelativeSource={RelativeSource Self}}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed" /></DataTrigger>
             </Style.Triggers>
         </Style>
-        <Style x:Key="AccountSwitch" TargetType="CheckBox">
+        <Style x:Key="ToggleSwitch" TargetType="CheckBox">
             <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
-                        <Border x:Name="Track" Width="38" Height="22" CornerRadius="11" Background="#BCC6D3" HorizontalAlignment="Left">
-                            <Ellipse x:Name="Thumb" Width="16" Height="16" Fill="White" HorizontalAlignment="Left" Margin="3" />
-                        </Border>
+                        <StackPanel Orientation="Horizontal" Background="Transparent">
+                            <Border x:Name="Track" Width="38" Height="22" CornerRadius="11" Background="#BCC6D3">
+                                <Ellipse x:Name="Thumb" Width="16" Height="16" Fill="White" HorizontalAlignment="Left" Margin="3" />
+                            </Border>
+                            <ContentPresenter VerticalAlignment="Center" Margin="{TemplateBinding Padding}" />
+                        </StackPanel>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True"><Setter TargetName="Track" Property="Background" Value="#4892F1" /><Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right" /></Trigger>
                             <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Track" Property="Opacity" Value="0.45" /></Trigger>
@@ -509,7 +512,11 @@
                                         <TextBox Text="{Binding Port, UpdateSourceTrigger=PropertyChanged}" Width="72" Height="28" IsEnabled="{Binding CanEditSettings}" AutomationProperties.Name="监听端口" />
                                         <Grid Width="8" />
                                         <CheckBox x:Name="RememberSettingsBox" Content="记住连接配置和账号" Click="RememberSettings_Click" VerticalAlignment="Center" />
-                                        <Grid Width="80" />
+                                        <Grid Width="92" />
+                                        <CheckBox x:Name="RecordRequestsBox" Content="记录请求" Style="{StaticResource ToggleSwitch}"
+                                                  Click="RecordRequests_Click" Padding="6,0,0,0"
+                                                  ToolTip="切换后对新请求生效，已有历史可手动清除。" />
+                                        <Grid Width="8" />
                                         <Button x:Name="ClearRecordsButton" Content="清除历史记录" Click="ClearRecords_Click" IsEnabled="{Binding CanClearRecords}" Foreground="#CD1D2F" BorderBrush="#CD1D2F" />
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
@@ -606,7 +613,7 @@
                                                     <TextBlock Grid.Column="0" Text="{Binding Order}" Foreground="#7A849A" VerticalAlignment="Center" />
                                                     <CheckBox Grid.Column="1" IsChecked="{Binding IsEnabled, Mode=OneWay}" Click="EnableUpstream_Click"
                                                               IsEnabled="{Binding DataContext.CanManageAccounts, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                              Style="{StaticResource AccountSwitch}" ToolTip="启用此账号" AutomationProperties.Name="启用账号" />
+                                                              Style="{StaticResource ToggleSwitch}" ToolTip="启用此账号" AutomationProperties.Name="启用账号" />
                                                     <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,20,0">
                                                         <TextBlock Text="{Binding DisplayName}" FontSize="12" FontWeight="Bold" TextTrimming="CharacterEllipsis" ToolTip="{Binding DisplayName}" />
                                                         <TextBlock Text="{Binding BaseUrl}" Foreground="#8A94A6" FontSize="9" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding BaseUrl}" />

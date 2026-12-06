@@ -46,6 +46,13 @@ internal sealed partial class ProxyService : IAsyncDisposable
 
     public bool IsRunning => application is not null;
 
+    /// <summary>每个下游请求在入口读取一次，所有上游尝试沿用该选择。</summary>
+    public bool RecordRequests
+    {
+        get => Volatile.Read(ref field);
+        set => Volatile.Write(ref field, value);
+    }
+
     public UpstreamBillingState GetBillingState(string id)
     {
         lock (accountsGate) return accounts.GetValueOrDefault(id)?.Billing.State ?? UpstreamBillingState.Empty;
@@ -312,6 +319,7 @@ internal sealed partial class ProxyService : IAsyncDisposable
     private async Task ForwardAsync(HttpContext context, TimeSpan timeout,
         OutboundClients httpClients, CancellationToken stopToken)
     {
+        var history = RecordRequests ? store : null;
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, stopToken);
         var token = cancellation.Token;
         var attempts = new List<Attempt>();
@@ -324,22 +332,23 @@ internal sealed partial class ProxyService : IAsyncDisposable
         {
             if (IsModelListRequest(context.Request))
             {
-                await ForwardModelsAsync(context, timeout, httpClients, token).ConfigureAwait(false);
+                await ForwardModelsAsync(context, timeout, httpClients, history, token).ConfigureAwait(false);
                 return;
             }
             using var requestCapture = new MemoryStream();
             await context.Request.Body.CopyToAsync(requestCapture, token).ConfigureAwait(false);
             byte[] requestBytes = requestCapture.ToArray();
-            string requestBody = CaptureFormatting.BodyToText(requestBytes, context.Request.ContentType,
-                SplitHeader(context.Request.Headers.ContentEncoding.ToString()));
+            string[] requestEncodings = SplitHeader(context.Request.Headers.ContentEncoding.ToString());
+            string? requestBody = history is null ? null
+                : CaptureFormatting.BodyToText(requestBytes, context.Request.ContentType, requestEncodings);
             string? model = await RequestModelReader.ReadAsync(requestBytes, requestBody, context.Request.ContentType,
-                SplitHeader(context.Request.Headers.ContentEncoding.ToString()), token).ConfigureAwait(false);
+                requestEncodings, token).ConfigureAwait(false);
             string rawTarget = context.Features.Get<IHttpRequestFeature>()?.RawTarget
                 ?? context.Request.Path + context.Request.QueryString;
-            string analysisBody = ImageProtocolAnalyzer.IsImagePath(rawTarget)
+            string analysisBody = requestBody is not null && ImageProtocolAnalyzer.IsImagePath(rawTarget)
                 ? await ImageProtocolAnalyzer.ReadRequestAsync(requestBytes, requestBody, context.Request.ContentType,
-                    SplitHeader(context.Request.Headers.ContentEncoding.ToString()), token).ConfigureAwait(false)
-                : requestBody;
+                    requestEncodings, token).ConfigureAwait(false)
+                : requestBody ?? "";
             // 此处只缓存可重放的下游正文，不创建额外的“父请求”记录。
             Task nextHedge = Task.CompletedTask;
             while (true)
@@ -388,8 +397,8 @@ internal sealed partial class ProxyService : IAsyncDisposable
                         var attempt = new Attempt(account, token);
                         attempts.Add(attempt);
                         pending.Add(attempt);
-                        attempt.Completion = RunAttemptAsync(context, attempt, rawTarget, requestBytes, requestBody, analysisBody, model,
-                            httpClients.Get(account.Settings.Proxy), stopToken, firstResponse);
+                        attempt.Completion = RunAttemptAsync(context, attempt, rawTarget, requestBytes, requestBody ?? "", analysisBody, model,
+                            httpClients.Get(account.Settings.Proxy), history, stopToken, firstResponse);
                         nextHedge = Task.Delay(timeout, delays.Token);
                     }
                     else
@@ -434,7 +443,7 @@ internal sealed partial class ProxyService : IAsyncDisposable
     }
 
     private async Task RunAttemptAsync(HttpContext context, Attempt attempt, string rawTarget, byte[] requestBytes, string requestBody, string analysisBody, string? model,
-        HttpClient httpClient, CancellationToken stopToken, TaskCompletionSource<Attempt> firstResponse)
+        HttpClient httpClient, CaptureStore? history, CancellationToken stopToken, TaskCompletionSource<Attempt> firstResponse)
     {
         var account = attempt.Account;
         var settings = account.Settings;
@@ -447,8 +456,8 @@ internal sealed partial class ProxyService : IAsyncDisposable
         };
         record.SessionId = record.Id;
         account.Health.Begin(record.Id);
-        store.Publish(record);
-        using var responseCapture = new MemoryStream();
+        history?.Publish(record);
+        MemoryStream? responseCapture = history is null ? null : new MemoryStream();
         bool isEventStream = false;
         bool selected = false;
         string? contentType = null;
@@ -458,13 +467,16 @@ internal sealed partial class ProxyService : IAsyncDisposable
         string? failureReason = null;
         try
         {
-            AddNetworkMessage(record, "下游 → 上游", "Request Headers", CaptureFormatting.HeadersToText(
-                context.Request.Headers.Select(header => new KeyValuePair<string, IEnumerable<string>>(header.Key, header.Value.ToArray()!))));
-            AddNetworkMessage(record, "下游 → 上游", "Request Body", requestBody);
-            analyzer.AnalyzeRequest(record, analysisBody,
-                context.Request.Headers["session-id"].ToString(), context.Request.Headers["X-Session-Id"].ToString(),
-                context.Request.Headers["thread-id"].ToString(), context.Request.Headers["X-Thread-Id"].ToString());
-            record.Model = model ?? record.Model;
+            if (history is not null)
+            {
+                AddNetworkMessage(record, "下游 → 上游", "Request Headers", CaptureFormatting.HeadersToText(
+                    context.Request.Headers.Select(header => new KeyValuePair<string, IEnumerable<string>>(header.Key, header.Value.ToArray()!))));
+                AddNetworkMessage(record, "下游 → 上游", "Request Body", requestBody);
+                analyzer.AnalyzeRequest(record, analysisBody,
+                    context.Request.Headers["session-id"].ToString(), context.Request.Headers["X-Session-Id"].ToString(),
+                    context.Request.Headers["thread-id"].ToString(), context.Request.Headers["X-Thread-Id"].ToString());
+                record.Model = model ?? record.Model;
+            }
             var target = BuildTarget(settings.UpstreamBaseUri, rawTarget);
             record.UpstreamUrl = target.AbsoluteUri;
             using var request = new HttpRequestMessage(new HttpMethod(context.Request.Method), target);
@@ -491,7 +503,7 @@ internal sealed partial class ProxyService : IAsyncDisposable
             request.Headers.AcceptEncoding.ParseAdd(acceptedEncodings.Length == 0
                 ? "identity" : string.Join(", ", acceptedEncodings));
             if (settings.ApiKey.Length > 0) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey);
-            store.Publish(record);
+            history?.Publish(record);
             stage = "发送上游请求并等待响应头";
             using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
             record.StatusCode = (int)response.StatusCode;
@@ -500,15 +512,19 @@ internal sealed partial class ProxyService : IAsyncDisposable
                 failureReason = $"上游返回 HTTP {(int)response.StatusCode} {response.ReasonPhrase}".TrimEnd();
                 account.Health.ReportFailure(record.Id, failureReason);
             }
-            AddNetworkMessage(record, "上游 → 下游", "Response Headers", $"HTTP {(int)response.StatusCode} {response.ReasonPhrase}\n"
-                + CaptureFormatting.HeadersToText(response.Headers.Concat(response.Content.Headers)));
+            if (history is not null)
+                AddNetworkMessage(record, "上游 → 下游", "Response Headers", $"HTTP {(int)response.StatusCode} {response.ReasonPhrase}\n"
+                    + CaptureFormatting.HeadersToText(response.Headers.Concat(response.Content.Headers)));
             contentType = response.Content.Headers.ContentType?.ToString();
             encodings = response.Content.Headers.ContentEncoding.ToArray();
             isEventStream = string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase);
             record.IsEventStream = isEventStream;
+            // Responses 和生图接口可能在 HTTP 200 正文中报告失败，调度仍需读取该结果。
+            if (history is null && !isEventStream && response.IsSuccessStatusCode && ProtocolAnalyzer.CanReportBodyFailure(rawTarget))
+                responseCapture = new MemoryStream();
             bool waitForSse = response.IsSuccessStatusCode && isEventStream
                 && !HttpMethods.IsHead(context.Request.Method) && response.StatusCode is not (HttpStatusCode.NoContent or HttpStatusCode.ResetContent);
-            store.Publish(record);
+            history?.Publish(record);
             if (!response.IsSuccessStatusCode)
             {
                 // 响应头即可触发切换，不等待可能迟迟不来的错误正文。
@@ -523,7 +539,7 @@ internal sealed partial class ProxyService : IAsyncDisposable
             {
                 record.FirstByteMilliseconds = clock.Elapsed.TotalMilliseconds;
                 account.Health.FirstByte(record.Id, record.FirstByteMilliseconds.Value);
-                store.Publish(record);
+                history?.Publish(record);
             }
 
             // 只有选中的尝试才能提交下游响应头，等待 SSE 时连响应头也不提前发送。
@@ -549,7 +565,7 @@ internal sealed partial class ProxyService : IAsyncDisposable
             }
             else stage = "等待上游首个完整有效 SSE 事件";
             using var prefixed = new PrefixReadStream(source, first.AsMemory(0, count));
-            using var relay = new RelayReadStream(prefixed, context.Response.Body, responseCapture, () => { }, deferForwarding: waitForSse);
+            using var relay = new RelayReadStream(prefixed, context.Response.Body, responseCapture, deferForwarding: waitForSse);
             if (isEventStream)
             {
                 double lastPublished = clock.Elapsed.TotalMilliseconds;
@@ -565,20 +581,25 @@ internal sealed partial class ProxyService : IAsyncDisposable
                         if (pendingPublish is not null
                             && await Task.WhenAny(nextEvent, pendingPublish).ConfigureAwait(false) == pendingPublish)
                         {
-                            store.Publish(record);
+                            history?.Publish(record);
                             lastPublished = clock.Elapsed.TotalMilliseconds;
                             pendingPublish = null;
                         }
                         if (!await nextEvent.ConfigureAwait(false)) break;
                         var item = events.Current;
-                        AddNetworkMessage(record, "上游 → 下游", "SSE · " + item.EventType, item.Data);
-                        ImageProtocolAnalyzer.AnalyzeEvent(record, item.EventType, item.Data);
+                        if (history is not null)
+                        {
+                            AddNetworkMessage(record, "上游 → 下游", "SSE · " + item.EventType, item.Data);
+                            ImageProtocolAnalyzer.AnalyzeEvent(record, item.EventType, item.Data);
+                        }
+                        else if (ProtocolAnalyzer.ReadFailure(rawTarget, item.Data, item.EventType) is { } error)
+                            record.Error = error;
                         if (waitForSse && !selected && item.Data.Trim() == "[DONE]")
                             throw new IOException("上游 SSE 在首个有效事件前已结束（[DONE]）。");
                         if (!IsEffectiveSseEvent(item))
                         {
                             // 心跳可记录与透传，但不决定胜者，也不重置有效响应的等待时间。
-                            pendingPublish ??= Task.Delay(TimeSpan.FromMilliseconds(100), token);
+                            if (history is not null) pendingPublish ??= Task.Delay(TimeSpan.FromMilliseconds(100), token);
                             continue;
                         }
                         if (waitForSse && !selected)
@@ -594,13 +615,13 @@ internal sealed partial class ProxyService : IAsyncDisposable
                             account.Health.FirstResponse(record.Id, record.FirstResponseMilliseconds!.Value);
                         }
                         // 首响应耗时和首条 SSE 一起发布，避免等待后续事件才显示首条消息。
-                        if (isFirstResponse || clock.Elapsed.TotalMilliseconds - lastPublished >= 100)
+                        if (history is not null && (isFirstResponse || clock.Elapsed.TotalMilliseconds - lastPublished >= 100))
                         {
-                            store.Publish(record);
+                            history.Publish(record);
                             lastPublished = clock.Elapsed.TotalMilliseconds;
                             pendingPublish = null;
                         }
-                        else pendingPublish ??= Task.Delay(TimeSpan.FromMilliseconds(
+                        else if (history is not null) pendingPublish ??= Task.Delay(TimeSpan.FromMilliseconds(
                             Math.Max(0, 100 - (clock.Elapsed.TotalMilliseconds - lastPublished))), token);
                         if (waitForSse && !selected)
                         {
@@ -625,7 +646,7 @@ internal sealed partial class ProxyService : IAsyncDisposable
                     record.RecordResponse(clock.Elapsed.TotalMilliseconds);
                     account.Health.Response(record.Id, record.ResponseMilliseconds!.Value, isEventStream: false);
                     account.Health.FirstResponse(record.Id, record.FirstResponseMilliseconds!.Value);
-                    store.Publish(record);
+                    history?.Publish(record);
                 }
                 await relay.CopyToAsync(Stream.Null, token).ConfigureAwait(false);
             }
@@ -650,19 +671,27 @@ internal sealed partial class ProxyService : IAsyncDisposable
         {
             clock.Stop();
             record.DurationMilliseconds = clock.Elapsed.TotalMilliseconds;
-            account.Health.End(record.Id, record.IsFailure, failureReason);
-            if (record.FirstByteMilliseconds is not null && responseCapture.Length == 0)
-                responseCapture.WriteByte(first[0]);
-            string body = CaptureFormatting.BodyToText(responseCapture.ToArray(), contentType, encodings);
-            if (body.Length > 0) AddNetworkMessage(record, "上游 → 下游", isEventStream ? "Full Event Stream" : "Response Body", body);
-            if (record.Error.Length > 0) AddNetworkMessage(record, "本地", "Transport Error", record.Error);
-            if (record.IsClosed) AddNetworkMessage(record, "本地", "Connection Closed", record.CloseReason);
-            bool transferFailed = record.IsFailure;
+            account.Health.End(record.Id, record.IsFailure, failureReason ?? record.Error);
             try
             {
-                await analyzer.AnalyzeResponseAsync(record, body, isEventStream).ConfigureAwait(false);
-                if (isEventStream) ImageProtocolAnalyzer.CompleteStream(record);
-                if (!transferFailed && record.IsFailure) account.Health.ReportFailure(record.Id, record.Error);
+                if (responseCapture is not null)
+                {
+                    if (record.FirstByteMilliseconds is not null && responseCapture.Length == 0)
+                        responseCapture.WriteByte(first[0]);
+                    string body = CaptureFormatting.BodyToText(responseCapture.ToArray(), contentType, encodings);
+                    bool transferFailed = record.IsFailure;
+                    if (history is not null)
+                    {
+                        if (body.Length > 0) AddNetworkMessage(record, "上游 → 下游", isEventStream ? "Full Event Stream" : "Response Body", body);
+                        if (record.Error.Length > 0) AddNetworkMessage(record, "本地", "Transport Error", record.Error);
+                        if (record.IsClosed) AddNetworkMessage(record, "本地", "Connection Closed", record.CloseReason);
+                        await analyzer.AnalyzeResponseAsync(record, body, isEventStream).ConfigureAwait(false);
+                        if (isEventStream) ImageProtocolAnalyzer.CompleteStream(record);
+                    }
+                    else if (!transferFailed && ProtocolAnalyzer.ReadFailure(rawTarget, body) is { } error)
+                        record.Error = error;
+                    if (!transferFailed && record.IsFailure) account.Health.ReportFailure(record.Id, record.Error);
+                }
             }
             catch (Exception exception)
             {
@@ -671,7 +700,8 @@ internal sealed partial class ProxyService : IAsyncDisposable
             finally
             {
                 record.IsCompleted = true;
-                store.Publish(record);
+                responseCapture?.Dispose();
+                history?.Publish(record);
                 attempt.Ready.TrySetResult(null);
             }
         }

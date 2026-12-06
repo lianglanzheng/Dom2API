@@ -31,17 +31,23 @@ internal static partial class ImageProtocolAnalyzer
         }
     }
 
-    private static bool ReadError(CaptureRecord record, JsonElement root)
+    internal static string? ReadErrorMessage(JsonElement root)
     {
-        if (!root.TryGetProperty("error", out var error) || error.ValueKind is JsonValueKind.Null or JsonValueKind.False) return false;
+        if (!root.TryGetProperty("error", out var error) || error.ValueKind is JsonValueKind.Null or JsonValueKind.False) return null;
         string message = ReadString(error, "message");
         if (message.Length == 0) message = error.ValueKind == JsonValueKind.String ? error.GetString()! : error.GetRawText();
-        if (record.Error.Length == 0) record.Error = "生图失败：" + message;
+        return "生图失败：" + message;
+    }
+
+    private static bool ReadError(CaptureRecord record, JsonElement root)
+    {
+        if (ReadErrorMessage(root) is not { } message) return false;
+        if (record.Error.Length == 0) record.Error = message;
         record.ImageStatus = "生成失败";
         record.Messages.Add(new MessageEntry
         {
             RequestId = record.Id, SourceMessageId = Guid.NewGuid(), Direction = "响应", Kind = "image_error",
-            Name = "生图错误", Content = error.GetRawText()
+            Name = "生图错误", Content = root.GetProperty("error").GetRawText()
         });
         return true;
     }

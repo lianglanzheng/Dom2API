@@ -9,33 +9,31 @@ internal sealed class RelayReadStream : Stream
 {
     private readonly Stream source;
     private readonly Stream destination;
-    private readonly Stream capture;
-    private readonly Action firstByte;
-    private bool received;
+    private readonly Stream? capture;
+    private MemoryStream? pending;
     private bool forwarding;
 
     /// <summary>
     /// 创建用于原始响应透传的读取流。
     /// </summary>
-    public RelayReadStream(Stream source, Stream destination, Stream capture, Action firstByte, bool deferForwarding = false)
+    public RelayReadStream(Stream source, Stream destination, Stream? capture, bool deferForwarding)
     {
         this.source = source;
         this.destination = destination;
         this.capture = capture;
-        this.firstByte = firstByte;
         forwarding = !deferForwarding;
-        if (deferForwarding && !capture.CanSeek) throw new ArgumentException("延迟转发需要可定位的捕获流。", nameof(capture));
+        if (deferForwarding && capture is null) pending = new MemoryStream();
     }
 
     /// <summary>胜出后原样补发已捕获字节，此后读取直接转发；由同一个读取循环串行调用。</summary>
     public async Task StartForwardingAsync(CancellationToken token)
     {
         if (forwarding) return;
-        long position = capture.Position;
+        var buffer = capture ?? pending!;
         try
         {
-            capture.Position = 0;
-            await capture.CopyToAsync(destination, token).ConfigureAwait(false);
+            buffer.Position = 0;
+            await buffer.CopyToAsync(destination, token).ConfigureAwait(false);
             await destination.FlushAsync(token).ConfigureAwait(false);
             forwarding = true;
         }
@@ -43,7 +41,11 @@ internal sealed class RelayReadStream : Stream
         {
             throw new DownstreamWriteException(exception);
         }
-        finally { capture.Position = position; }
+        finally
+        {
+            pending?.Dispose();
+            pending = null;
+        }
     }
 
     /// <summary>获取流是否支持读取。</summary>
@@ -73,13 +75,8 @@ internal sealed class RelayReadStream : Stream
         int count = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
         if (count > 0)
         {
-            if (!received)
-            {
-                received = true;
-                firstByte();
-            }
-
-            await capture.WriteAsync(buffer[..count], CancellationToken.None).ConfigureAwait(false);
+            if ((capture ?? pending) is { } bufferStream)
+                await bufferStream.WriteAsync(buffer[..count], CancellationToken.None).ConfigureAwait(false);
             if (!forwarding) return count;
             try
             {

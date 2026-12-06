@@ -15,6 +15,7 @@ internal sealed class MainViewModel : INotifyPropertyChanged
 {
     private readonly CaptureStore store;
     private long loadedVersion = -1;
+    private (int Requests, int Accounts) active;
     private string serviceStatus = "已停止";
     private string serviceError = "";
     private string settingsError = "";
@@ -124,8 +125,17 @@ internal sealed class MainViewModel : INotifyPropertyChanged
     /// <summary>刷新账号运行状态。</summary>
     public void UpdateUpstreamStatuses(ProxyService service)
     {
+        int requests = 0, accounts = 0;
         foreach (var row in Upstreams)
+        {
             row.Update(service.GetHealth(row.Account.Id), service.GetBillingState(row.Account.Id), service.GetModelsState(row.Account.Id));
+            requests += row.ActiveConnections;
+            if (row.ActiveConnections > 0) accounts++;
+        }
+        if (active == (requests, accounts)) return;
+        active = (requests, accounts);
+        OnPropertyChanged(nameof(ActiveRequests));
+        OnPropertyChanged(nameof(ActiveRequestSummary));
     }
 
     /// <summary>从当前输入创建独立配置快照。</summary>
@@ -200,7 +210,7 @@ internal sealed class MainViewModel : INotifyPropertyChanged
     public bool CanManageAccounts => !IsBusy && !IsUpdating;
 
     /// <summary>获取清除记录按钮是否可用。</summary>
-    public bool CanClearRecords => !IsBusy && ActiveRequests == 0;
+    public bool CanClearRecords => !IsBusy && !Requests.Any(request => !request.IsCompleted);
 
     /// <summary>获取全部网络请求。</summary>
     public IReadOnlyList<CaptureRecord> Requests { get; private set; } = [];
@@ -293,19 +303,11 @@ internal sealed class MainViewModel : INotifyPropertyChanged
     public int FailedRequests => Requests.Count(request => request.IsCompleted && request.IsFailure);
 
     /// <summary>获取进行中的请求数。</summary>
-    public int ActiveRequests => Requests.Count(request => !request.IsCompleted);
+    public int ActiveRequests => active.Requests;
 
     /// <summary>获取进行中请求和活动账号的状态栏摘要。</summary>
-    public string ActiveRequestSummary
-    {
-        get
-        {
-            var active = Requests.Where(request => !request.IsCompleted).ToArray();
-            return active.Length == 0
-                ? ""
-                : $"进行中请求  {active.Length:N0}    活动账号  {active.Select(request => request.UpstreamId).Distinct(StringComparer.Ordinal).Count():N0}";
-        }
-    }
+    public string ActiveRequestSummary => active.Requests == 0 ? ""
+        : $"进行中请求  {active.Requests:N0}    活动账号  {active.Accounts:N0}";
 
     /// <summary>获取已结束请求的平均传输耗时。</summary>
     public string AverageDuration => Requests.Where(request => request.IsCompleted)
@@ -384,7 +386,7 @@ internal sealed class MainViewModel : INotifyPropertyChanged
         SelectedNetworkMessage = NetworkMessages.FirstOrDefault(item => item.Sequence == networkSequence)
             ?? NetworkMessages.FirstOrDefault();
         foreach (string property in new[] { nameof(TotalRequests), nameof(SuccessfulRequests), nameof(FailedRequests),
-            nameof(ActiveRequests), nameof(ActiveRequestSummary), nameof(CanClearRecords), nameof(AverageDuration), nameof(InputTokens), nameof(OutputTokens), nameof(TotalTokens), nameof(UsageCoverage), nameof(ImageStatistics) })
+            nameof(CanClearRecords), nameof(AverageDuration), nameof(InputTokens), nameof(OutputTokens), nameof(TotalTokens), nameof(UsageCoverage), nameof(ImageStatistics) })
         {
             OnPropertyChanged(property);
         }
